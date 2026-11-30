@@ -1,11 +1,13 @@
-"""Day 7 ResNet50 transfer learning for product catalog classification.
+"""Day 7 ResNet50 transfer learning for product classification.
 
 Train the Day 6 catalog CNN first, then run this file from the repository root:
     python src/day7_transfer_learning.py
 
-YOLO/object detection is intentionally not included.
+Classify one product photo with the trained model:
+    python src/day7_transfer_learning.py --classify path/to/product.jpg
 """
 
+import argparse
 import csv
 import json
 from pathlib import Path
@@ -46,14 +48,27 @@ MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
 HEAD_EPOCHS = 5
 FINE_TUNE_EPOCHS = 3
-TRANSFER_MODEL_PATH = MODEL_DIR / "vision_master_category_resnet50.keras"
+TRANSFER_MODEL_PATH = MODEL_DIR / "day7_master_category_resnet50.keras"
 TRANSFER_CLASS_NAMES_PATH = (
-    MODEL_DIR / "vision_master_category_resnet50_classes.json"
+    MODEL_DIR / "day7_master_category_class_names.json"
+)
+NOTEBOOK_MODEL_PATH = MODEL_DIR / "day7_master_category_resnet50_notebook.keras"
+NOTEBOOK_CLASS_NAMES_PATH = (
+    MODEL_DIR / "day7_master_category_class_names_notebook.json"
+)
+TRANSFER_MODEL_OPTIONS = (
+    (TRANSFER_MODEL_PATH, TRANSFER_CLASS_NAMES_PATH),
+    (NOTEBOOK_MODEL_PATH, NOTEBOOK_CLASS_NAMES_PATH),
+    (
+        TRANSFER_MODEL_PATH,
+        MODEL_DIR / "day6_master_category_class_names.json",
+    ),
+    (
+        NOTEBOOK_MODEL_PATH,
+        MODEL_DIR / "day6_master_category_class_names.json",
+    ),
 )
 COMPARISON_PATH = ROOT / "reports" / "day7_transfer_learning_comparison.csv"
-CONFUSION_MATRIX_PATH = (
-    MODEL_DIR / "day7_master_category_confusion_matrix.csv"
-)
 
 
 def make_transfer_dataset(paths, labels, training=False):
@@ -204,18 +219,6 @@ def train_day7_transfer_learning():
     print(f"Day 7 ResNet50 test loss: {transfer_loss:.4f}")
     print(f"Day 7 ResNet50 test accuracy: {transfer_accuracy:.4f}")
 
-    predictions = best_model.predict(test_ds, verbose=1)
-    matrix = tf.math.confusion_matrix(
-        test_labels,
-        tf.argmax(predictions, axis=1, output_type=tf.int32),
-        num_classes=len(class_names),
-    ).numpy()
-    with CONFUSION_MATRIX_PATH.open("w", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerow(["true/predicted"] + class_names)
-        for class_name, row in zip(class_names, matrix):
-            writer.writerow([class_name] + row.tolist())
-
     with TRANSFER_CLASS_NAMES_PATH.open("w", encoding="utf-8") as file:
         json.dump(class_names, file, indent=2)
 
@@ -238,7 +241,6 @@ def train_day7_transfer_learning():
     print(f"Saved Day 7 model: {TRANSFER_MODEL_PATH}")
     print(f"Saved Day 7 labels: {TRANSFER_CLASS_NAMES_PATH}")
     print(f"Saved comparison: {COMPARISON_PATH}")
-    print(f"Saved confusion matrix: {CONFUSION_MATRIX_PATH}")
 
 
 def predict_catalog_image(image_path):
@@ -248,14 +250,29 @@ def predict_catalog_image(image_path):
         image_path = (ROOT / image_path).resolve()
     if not image_path.is_file():
         raise FileNotFoundError(f"Image not found: {image_path}")
-    if not TRANSFER_MODEL_PATH.is_file() or not TRANSFER_CLASS_NAMES_PATH.is_file():
-        raise FileNotFoundError(
-            "Train the Day 7 transfer-learning classifier first."
-        )
 
-    model = tf.keras.models.load_model(TRANSFER_MODEL_PATH)
-    with TRANSFER_CLASS_NAMES_PATH.open("r", encoding="utf-8") as file:
-        class_names = json.load(file)
+    model = None
+    class_names = None
+    for model_path, class_names_path in TRANSFER_MODEL_OPTIONS:
+        if model_path.is_file() and class_names_path.is_file():
+            model = tf.keras.models.load_model(model_path)
+            with class_names_path.open("r", encoding="utf-8") as file:
+                class_names = json.load(file)
+            if model.output_shape[-1] != len(class_names):
+                raise ValueError(
+                    "The saved classifier output does not match its "
+                    f"category names: {model_path}"
+                )
+            break
+    if model is None or class_names is None:
+        expected_paths = "\n".join(
+            f"{model_path} + {class_names_path}"
+            for model_path, class_names_path in TRANSFER_MODEL_OPTIONS
+        )
+        raise FileNotFoundError(
+            "Train the Day 7 transfer-learning classifier first. "
+            f"Checked:\n{expected_paths}"
+        )
     image = tf.keras.utils.load_img(image_path, target_size=IMAGE_SIZE)
     array = tf.keras.utils.img_to_array(image)
     array = tf.keras.applications.resnet50.preprocess_input(array)
@@ -263,7 +280,33 @@ def predict_catalog_image(image_path):
     best_index = int(tf.argmax(probabilities))
     print(f"Predicted master category: {class_names[best_index]}")
     print(f"Confidence: {probabilities[best_index]:.2%}")
+    return class_names[best_index], float(probabilities[best_index])
+
+
+def run_classifier_training():
+    """Train and evaluate the ResNet50 classifier against the Day 6 CNN."""
+    return train_day7_transfer_learning()
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=(
+            "Train the Day 7 transfer-learning classifier or predict "
+            "a product image's master category."
+        )
+    )
+    parser.add_argument(
+        "--classify",
+        metavar="IMAGE",
+        help="Predict the master category of one product image.",
+    )
+    args = parser.parse_args()
+
+    if args.classify:
+        predict_catalog_image(args.classify)
+    else:
+        run_classifier_training()
 
 
 if __name__ == "__main__":
-    train_day7_transfer_learning()
+    main()
